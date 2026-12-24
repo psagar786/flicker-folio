@@ -69,14 +69,15 @@ struct EditorView: View {
                         .help("New script (⌘N)")
                 }
             }
-            .onDeleteCommand { if let selection { confirmDelete = selection } }
+            .onDeleteCommand { if let script = selectedScript { confirmDelete = script.id } }
         } detail: {
-            if let id = selection, let script = library.script(id) {
+            if let script = selectedScript {
+                let id = script.id
                 ScriptEditor(library: library, settings: settings, script: script, textFocused: $textFocused)
                     .id(id)
             } else {
                 ContentUnavailableView {
-                    Label("No Script Selected", systemImage: "doc.text")
+                    Label(selection == nil ? "No Script Selected" : "Select a matching script", systemImage: "doc.text")
                 } actions: {
                     Button("New Script") { newScript() }
                 }
@@ -107,7 +108,10 @@ struct EditorView: View {
                         Picker("Pacing mode", selection: $settings.readingMode) {
                             ForEach(ReadingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
-                        PacingSpeedSlider(settings: settings)
+                        if settings.readingMode != .followWords { PacingSpeedSlider(settings: settings) }
+                        if settings.readingMode == .timed, let count = selectedScript?.wordCount, count > 0 {
+                            DurationSlider(settings: settings, words: count)
+                        }
                         if settings.readingMode == .followWords {
                             Text("Follow My Words uses your speaking pace. WPM applies to the timed modes.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -215,7 +219,7 @@ struct EditorView: View {
         exporting = true
     }
 
-    private var selectedScript: Script? { selection.flatMap(library.script) }
+    private var selectedScript: Script? { filteredScripts.first { $0.id == selection } }
 
     private func newScript() {
         search = ""
@@ -332,7 +336,11 @@ private struct ScriptEditor: View {
                         formatButton("Bullet list", icon: "list.bullet", prefix: "- ", suffix: "")
                         Divider().frame(height: 14)
                     }
-                    PacingSpeedSlider(settings: settings)
+                    if settings.readingMode == .followWords {
+                        Text("Follows your voice").font(.caption)
+                    } else {
+                        PacingSpeedSlider(settings: settings)
+                    }
                     Spacer(minLength: 0)
                 }
                 .buttonStyle(.borderless)

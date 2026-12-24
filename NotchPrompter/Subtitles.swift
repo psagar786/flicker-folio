@@ -35,7 +35,10 @@ enum Subtitles {
         for word in words where !word.text.trimmingCharacters(in: .whitespaces).isEmpty {
             if let first = current.first, let last = current.last {
                 let length = current.map(\.text.count).reduce(0, +) + current.count * join.count + word.text.count
-                if word.start - last.end > pause || word.end - first.start > maxDuration || length > 2 * maxLine {
+                let overflow = length > maxLine && (length > 2 * maxLine + join.count ||
+                    lines(current.map(\.text) + [word.text], join: join)
+                        .split(separator: "\n").contains { $0.count > maxLine })
+                if word.start - last.end > pause || word.end - first.start > maxDuration || overflow {
                     flush()
                 }
             }

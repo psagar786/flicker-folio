@@ -92,3 +92,19 @@ for (name, encoding) in [("Windows", String.Encoding.utf16LittleEndian), ("Class
     precondition(imported.text == unicode)
 }
 print("Recovery preserves original bytes, failed edits survive retry, and UTF-16LE/BE imports passed")
+precondition(sample.spokenPreview == "Hi Sagar")
+let batchURL = directory.appendingPathComponent("batch.json")
+let batch = ScriptLibrary(fileURL: batchURL, welcome: { sample }, keepsLocal: { _ in true }, cloud: nil)
+for i in 1...99 {
+    batch.add(title: "Pitch", text: "[pause] Demo number \(i)", notes: "private-\(i)", folder: "Sales")
+}
+let matches = batch.scripts.filter { $0.matchesSearch(" PRIVATE-98 ") }
+precondition(matches.count == 1 && matches[0].spokenPreview == "Demo number 98")
+precondition(batch.scripts.count == 100 && batch.scripts.filter { $0.matchesSearch("Sales") }.count == 99)
+for item in [sample, matches[0], sample, matches[0]] {
+    batch.activeID = item.id
+    precondition(batch.saveNow())
+    let saved = ScriptLibrary(fileURL: batchURL, welcome: { sample }, keepsLocal: { _ in true }, cloud: nil)
+    precondition(saved.active?.id == item.id && saved.active?.text == item.text)
+}
+print("100 scripts, duplicate titles, private search, safe previews and switching passed")

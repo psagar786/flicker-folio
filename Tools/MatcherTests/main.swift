@@ -194,5 +194,35 @@ do {
     m.follow(["We helped twenty-five"], task: 1)
     check(m.words[m.cursor].norm == "customers", "en-IN matches spoken number words to a written numeral")
 }
+do {
+    var m = VoiceMatcher()
+    m.setText("Hi. I am happy to share how our team works.\n\nWe won a prize yesterday.")
+    speak(&m, "yesterday")
+    check(m.cursor == 0, "one distant word cannot finish the script")
+    speak(&m, "prize yesterday")
+    check(m.cursor == 15, "recover with a distinctive pair")
+    m = VoiceMatcher()
+    m.numberLocale = "en-IN"
+    m.setText("We have 123456 users.")
+    speak(&m, "we have")
+    let prefix = "we have one lakh twenty three thousand four hundred and fifty "
+    speak(&m, prefix + "five")
+    check(m.cursor == 2, "hold an incorrect six digit number")
+    speak(&m, prefix + "six")
+    check(m.cursor == 3, "match a six digit Indian number")
+    speak(&m, prefix + "six users")
+    check(m.cursor == 4, "continue after a long number")
+}
+do {
+    var m = VoiceMatcher()
+    m.numberLocale = "en-IN"
+    m.setText("We have 123456 users.")
+    m.follow(["we have one lakh twenty three thousand four hundred and fifty six"], task: 1)
+    check(m.cursor == 3, "long number in a single recognition callback")
+    m = VoiceMatcher()
+    m.setText("Hi. Welcome everyone.")
+    m.follow(["welcome"], task: 1)
+    check(m.cursor == 0, "one word cannot skip a sentence")
+}
 print(failures == 0 ? "All tests passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

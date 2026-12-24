@@ -54,6 +54,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
                 page { RecordingSettings(settings: settings) }
                     .tabItem { Label("Recording", systemImage: "video") }
+                TakeHistoryView(library: library)
+                    .tabItem { Label("Takes", systemImage: "film") }
                 page { scripts }
                     .tabItem { Label("Scripts", systemImage: "doc.text") }
             }
@@ -121,7 +123,7 @@ struct SettingsView: View {
                     Slider(value: rounded($settings.voiceSensitivity), in: 0...100)
                         .accessibilityLabel("Mic sensitivity")
                 }
-                Text("Lower sensitivity if room noise makes the script move.")
+                Text("Leave a brief quiet moment when starting so the mic can measure room noise. Lower sensitivity if the script moves in quiet.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Toggle("Mark the reading line", isOn: $settings.showReadingLine)
@@ -155,6 +157,10 @@ struct SettingsView: View {
             } label: {
                 Text("Keep scripts as files in a folder")
                 Text("Each script is a Markdown file you can edit in any app, or let an AI assistant such as Claude or Codex write. Changes show up right away.")
+            }
+            if let problem = folder.syncError {
+                Text(problem).foregroundStyle(.orange)
+                if folder.url != nil { Button("Retry Sync") { folder.syncNow() } }
             }
             if folder.url != nil {
                 LabeledContent {
@@ -279,6 +285,14 @@ struct RecordingPopoverView: View {
                         .fixedSize()
                     } label: {
                         Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                    }
+                    if !lastTake.captionStatus.isEmpty {
+                        Text(lastTake.captionStatus).font(.caption)
+                        if let url = lastTake.captionURL {
+                            Button("Reveal Subtitles") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        } else if let retry = lastTake.retry {
+                            Button("Retry Subtitles", action: retry)
+                        }
                     }
                 }
             }

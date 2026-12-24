@@ -16,6 +16,10 @@ extension ScriptLibrary {
             }
             if library.saveNow() { UserDefaults.standard.set(true, forKey: samplesKey) }
         }
+        if UserDefaults.standard.string(forKey: "starterID") == nil,
+           let starter = library.scripts.first(where: { $0.text == welcomeText || $0.title == welcomeTitle || $0.title == "Start Here · Flicker Folio" }) {
+            UserDefaults.standard.set(starter.id.uuidString, forKey: "starterID")
+        }
         return library
     }()
 
@@ -66,10 +70,10 @@ extension ScriptLibrary {
         """),
     ]
 
-    static let welcomeTitle = "Start Here · Flicker Folio"
+    static let welcomeTitle = "Start Here · Notchpick"
 
     static let welcomeText = """
-    # Welcome to Flicker Folio
+    # Welcome to Notchpick
 
     I'm Sagar Paperwala. I built this for product pitches, video résumés, and recordings where looking down at a notepad breaks eye contact.
 

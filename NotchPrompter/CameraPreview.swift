@@ -215,7 +215,7 @@ struct MicrophoneLevelSection: View {
                 }
             }
         default:
-            LabeledContent("Flicker Folio can't use the microphone.") {
+            LabeledContent("Notchpick can't use the microphone.") {
                 Button("Open System Settings") { NSWorkspace.shared.open(VoiceListener.microphoneSettings) }
             }
         }
@@ -258,7 +258,7 @@ struct CameraPreviewSection: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             default:
                 VStack(spacing: 8) {
-                    Text("Flicker Folio can't use the camera.")
+                    Text("Notchpick can't use the camera.")
                         .foregroundStyle(.secondary)
                     Button("Open System Settings") { NSWorkspace.shared.open(Recorder.cameraSettings) }
                 }

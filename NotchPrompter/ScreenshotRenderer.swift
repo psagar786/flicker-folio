@@ -301,7 +301,7 @@ private struct MenuBar: View {
             Rectangle().fill(.black.opacity(ink == .white ? 0.18 : 0.04))
             HStack(spacing: 20) {
                 Image(systemName: "apple.logo").font(.system(size: 15, weight: .semibold))
-                Text(verbatim: "Flicker Folio").fontWeight(.bold)
+                Text(verbatim: "Notchpick").fontWeight(.bold)
                 // The app's real menu titles, in the words macOS uses for the language.
                 ForEach([StandardMenuTitle.file, StandardMenuTitle.edit,
                          String(localized: "Prompter", comment: "Menu bar menu with the prompter commands"),

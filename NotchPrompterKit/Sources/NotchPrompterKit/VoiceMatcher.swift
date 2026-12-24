@@ -24,6 +24,7 @@ public struct VoiceMatcher {
     private var heardCount = 0
     private var lastTranscript: [String] = []
     private var revisionFloor = -1
+    private var sentenceStarts = Set<Int>()
     private var lineStarts: Set<Int> = []
     /// How often each word comes up in the script: frequent words say little about where the speaker is.
     private var counts: [String: Int] = [:]
@@ -42,8 +43,10 @@ public struct VoiceMatcher {
         let cues = Self.cuePattern.matches(in: text, range: NSRange(location: 0, length: ns.length)).map(\.range)
         self.cues = cues
         var found: [(norm: String, range: NSRange)] = []
+        var cueIndex = 0
         ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byWords) { w, range, _, _ in
-            guard let w, !cues.contains(where: { NSLocationInRange(range.location, $0) }) else { return }
+            while cueIndex < cues.count && NSMaxRange(cues[cueIndex]) <= range.location { cueIndex += 1 }
+            guard let w, cueIndex == cues.count || range.location < cues[cueIndex].location else { return }
             found.append((VoiceMatcher.normalise(w), range))
         }
         words = found
@@ -52,6 +55,15 @@ public struct VoiceMatcher {
             let gap = NSRange(location: previousEnd, length: found[index].range.location - previousEnd)
             return ns.rangeOfCharacter(from: .newlines, options: [], range: gap).location != NSNotFound
         })
+        sentenceStarts = lineStarts
+        let terminators = CharacterSet(charactersIn: ".!?。！？।")
+        for i in found.indices.dropFirst() {
+            let start = NSMaxRange(found[i - 1].range)
+            let gap = NSRange(location: start, length: found[i].range.location - start)
+            if ns.rangeOfCharacter(from: terminators, options: [], range: gap).location != NSNotFound {
+                sentenceStarts.insert(i)
+            }
+        }
         counts = Dictionary(found.map { ($0.norm, 1) }, uniquingKeysWith: +)
         cursor = min(cursor, words.count)
     }
@@ -132,14 +144,37 @@ public struct VoiceMatcher {
         }
         lastTranscript = heard
         guard heard.count - 1 > lastUsedSpoken, !words.isEmpty else { return false }
+        // A single callback can contain both the lead-in and an entire spoken numeral.
+        // Check a small exact prefix without committing a partial guess.
+        let firstNew = lastUsedSpoken + 1
+        if heard.count - firstNew > 4, numberLocale != nil, cursor < words.count {
+            var lead = 0
+            while lead < 8, cursor + lead < words.count, firstNew + lead < heard.count,
+                  words[cursor + lead].norm == heard[firstNew + lead] { lead += 1 }
+            if lead > 0, cursor + lead < words.count, Int(words[cursor + lead].norm) != nil {
+                cursor += lead
+                lastUsedSpoken += lead
+                if lastUsedSpoken + 1 < heard.count {
+                    let start = lastUsedSpoken + 1
+                    for end in start..<min(heard.count, start + 16) {
+                        if let match = matchNumber(heard[end], after: heard[start..<end]) {
+                            cursor = match + 1
+                            lastUsedSpoken = end
+                            break
+                        }
+                    }
+                }
+                return true
+            }
+        }
         // Try the newest word first. If it was misheard, one of the other new words may still fit,
         // so a burst of words ending in a wrong guess still moves the text.
         for end in stride(from: heard.count - 1, through: max(lastUsedSpoken + 1, heard.count - 4), by: -1) {
-            let context = heard[max(0, end - 4)..<end]
-            if let p = matchNumber(heard[end], after: context)
+            let context = heard[max(revisionFloor + 1, end - 4)..<end]
+            if let p = matchNumber(heard[end], after: heard[max(revisionFloor + 1, end - 15)..<end])
                 ?? place(heard[end], after: context)
                 ?? nextLineAnchor(heard[end], context: context)
-                ?? nearbyAnchor(heard[end]) {
+                ?? nearbyAnchor(heard[end], context: context) {
                 cursor = p + 1
                 lastUsedSpoken = end
                 return true
@@ -196,11 +231,19 @@ public struct VoiceMatcher {
 
     /// A distinctive exact word can recover a small gap after an ad-lib. Require a unique
     /// occurrence so a repeated cue or a previously said word cannot trigger this shortcut.
-    private func nearbyAnchor(_ word: String) -> Int? {
+    private func nearbyAnchor(_ word: String, context: ArraySlice<String>) -> Int? {
         guard word.count >= 5, counts[word] == 1, !Self.conversationalFiller.contains(word) else { return nil }
-        let end = min(words.count, cursor + 18)
-        guard cursor < end else { return nil }
-        return (cursor..<end).first { words[$0].norm == word }
+        // A spoken introduction supplies a second cue even if its wording changes.
+        if context.suffix(2).elementsEqual(["i", "am"]) || context.last == "im" {
+            for i in cursor..<min(words.count, cursor + 10) where i >= 3 && words[i].norm == word {
+                if words[(i - 3)..<i].map(\.norm) == ["my", "name", "is"] { return i }
+            }
+        }
+        for i in cursor..<min(words.count, cursor + 4) {
+            if i > cursor && sentenceStarts.contains(i) { break }
+            if words[i].norm == word { return i }
+        }
+        return nil
     }
 
     /// The script word that a heard word is, judged by the words heard just before it; nil if none fits.
@@ -213,9 +256,13 @@ public struct VoiceMatcher {
             // don't come up all over the script.
             let distance = p - cursor
             let (count, weight) = evidence(p, last, tail)
-            let enough = distance <= 1 ? count >= 1 : distance <= 3 ? count >= 2
-                : distance <= 10 ? weight >= 1.5 : weight >= 3
-            guard enough else { continue }
+            if distance > 0 && count == 1 && sentenceStarts.contains(p) { continue }
+            if distance > 3 {
+                guard last == words[p].norm else { continue }
+                let pair = tail.last == words[p - 1].norm && counts[last] == 1 && last.count >= 5 && words[p - 1].norm.count >= 4
+                if !pair && (count < 2 || weight < (distance <= 10 ? 1.5 : 3)) { continue }
+            }
+            if (2...3).contains(distance) && count < 2 { continue }
             let score = weight + Double(count) * 0.1 - Double(abs(distance)) * 0.02
             if score > bestScore { bestScore = score; best = p; bestEvidence = (count, weight) }
         }

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Notchpick · Offline prompter</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#121316;color:#f8f6f1;font:15px 'Segoe UI',sans-serif;color-scheme:dark}
+#stage{background:#060708;position:relative;padding:0 18px 12px;border-bottom:1px solid #35363b}
+#lens{width:8px;height:8px;background:#ffbd54;border-radius:50%;margin:auto;box-shadow:0 0 10px #ffb00066}
+#view{position:relative;max-width:620px;height:clamp(130px,30vh,300px);margin:10px auto;overflow:hidden;mask-image:linear-gradient(black 50%,transparent);cursor:ns-resize;touch-action:pan-x}
+#paper{position:relative;font:600 28px/1.45 'Segoe UI',sans-serif;overflow-wrap:anywhere;text-align:center;will-change:transform}
+#paper div+div{margin-top:.35em}
+#count{position:absolute;inset:0;display:grid;place-items:center;background:#060708ec;color:#ffbd54;font:bold 74px 'Segoe UI'}
+[hidden]{display:none!important}button,.file{border:1px solid #44464e;background:#24262b;border-radius:9px;padding:9px 14px;color:inherit;font:600 14px 'Segoe UI',sans-serif;cursor:pointer}button:hover,.file:hover{background:#373941}
+button:disabled{opacity:.5;cursor:default}button:focus-visible,.file:focus-within,textarea:focus-visible,input:focus-visible,#view:focus-visible{outline:2px solid #ffd276}
+#play{background:#ffbf59;color:#1c1611;min-width:100px;border:none}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.controls{justify-content:center}#status{color:#ffce7a;font-variant-numeric:tabular-nums;min-width:112px;text-align:center}
+main{max-width:960px;margin:20px auto;padding:0 22px}h1{font-size:21px;margin:0 auto 0 0;display:flex;align-items:center;gap:10px}h1:before{content:'';width:16px;height:16px;border-radius:50%;border:5px solid #ffd242;box-shadow:0 0 0 5px #ef4926;margin:6px}
+.settings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0}output{float:right;color:#ffce7a}input[type=range]{width:100%;accent-color:#ffbc55;margin:12px 0 0}
+textarea{display:block;background:#1b1c20;border:1px solid #393b41;border-radius:12px;color:#eee;padding:16px;font:17px/1.55 'Segoe UI',sans-serif;width:100%;height:26vh;min-height:130px;resize:vertical;margin:10px 0}
+small,p{color:#b8bac2;line-height:1.55}small{font-size:13px}.file input{position:absolute;opacity:0;width:1px;height:1px}#summary{margin-left:auto}
+.compact main{display:none}.compact #view{height:calc(100vh - 98px);min-height:78px}.compact #pop{display:none}
+@media(max-width:550px){.settings{grid-template-columns:1fr}.row{gap:6px}button,.file{padding:7px 9px}#status{min-width:auto}.compact #view{height:calc(100vh - 130px)}}
+</style>
+<section id="stage" aria-label="Teleprompter">
+<div id="lens" title="Align with your camera"></div>
+<div id="view" tabindex="0" aria-label="Reading area. Use up and down arrows to seek."><div id="paper"></div><div id="count" hidden></div></div>
+<div class="row controls">
+<button id="play">Play</button><button id="reset">Restart</button>
+<span id="status">Ready</span>
+<button id="compact">Focus</button><button id="pop">Float</button>
+</div></section>
+<main>
+<header class="row"><h1>Notchpick</h1><small>Offline · Windows preview</small></header>
+<div class="settings">
+<label>Reading pace <output id="speedLabel"></output><input id="speed" type="range" min="60" max="300" value="140"></label>
+<label>Text size <output id="sizeLabel"></output><input id="size" type="range" min="18" max="56" value="28"></label>
+<label>Line width <output id="widthLabel"></output><input id="width" type="range" min="300" max="920" value="620" step="10"></label>
+</div>
+<div class="row"><label class="file">Open text<input type="file" id="openFile" accept=".txt,.md"></label><button id="save">Save .txt</button>
+<label><input type="checkbox" id="delay" checked> 3-second countdown</label><small id="summary"></small></div>
+<textarea id="script" spellcheck="false" autocomplete="off" aria-label="Your script" placeholder="Paste a script here…">Hi, I'm Sagar. Here's how I keep eye contact while presenting a product update.
+
+I put my notes near the camera and read one thought at a time.
+
+[Pause]
+
+This week we simplified the first step of onboarding. Next week we will check how many customers finish setup.
+
+Replace these lines with your own pitch. Adjust the reading speed until it feels natural.</textarea>
+<small id="notice" role="status">This page keeps scripts in memory only. Save a copy before closing or reloading.</small>
+<p>Space plays or pauses. ↑ and ↓ move one line. R restarts. Use the mouse wheel over the text to adjust your place. Editing pauses and resets the read. Blank lines and [stage cues] are skipped.</p>
+<p>Float opens a small reading window where supported. Otherwise use Focus, resize the browser and position it below your camera. Use your usual recording app separately.</p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const paper=$('paper'), view=$('view'), source=$('script'), stage=$('stage');
+let stops=[],words=0,position=0,phase='Ready',frame=0,last=0,start=0,hold=0,pip=null,dirty=false;
+const pace=()=>Number($('speed').value);
+const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+function measure(){
+  stops=[];
+  let i=0;
+  for(const span of paper.querySelectorAll('span')){
+    const y=span.offsetTop;
+    if(!stops.length || stops.at(-1).y!==y)stops.push({i,y});
+    i++;
+  }
+  words=i;
+  if(words)stops.push({i,y:stops.at(-1).y+parseFloat(getComputedStyle(paper).lineHeight)*0.55});
+  $('play').disabled=!words;
+  draw();
+}
+function build(){
+  pause('Ready');position=0;paper.replaceChildren();
+  const plain=source.value.replace(/\[[^\]\n]*\]/g,' ');
+  const frag=document.createDocumentFragment();
+  for(const line of plain.split(/\r?\n/)){
+    const list=line.match(/\S+/g);if(!list)continue;
+    const row=document.createElement('div');
+    for(const word of list){
+      const span=document.createElement('span');span.textContent=word;row.append(span,' ');
+    }
+    frag.append(row);
+  }
+  paper.append(frag);measure();
+}
+function lineIndex(){
+  let lo=0,hi=stops.length-1;
+  while(hi-lo>1){const mid=(lo+hi)>>1;if(stops[mid].i<=position)lo=mid;else hi=mid}
+  return lo;
+}
+function draw(){
+  let y=0;
+  if(words){
+    const n=lineIndex(),a=stops[n],b=stops[n+1];
+    y=a.y+(b.y-a.y)*(position-a.i)/(b.i-a.i);
+  }
+  paper.style.transform='translateY('+(-y)+'px)';
+  const status=phase+' · '+clock(Math.ceil((words-position)*60/pace()));
+  if($('status').textContent!==status)$('status').textContent=status;
+}
+let clockWindow=window;
+function schedule(){
+  clockWindow=pip||window;
+  frame=clockWindow.requestAnimationFrame(()=>tick(performance.now()));
+}
+function pause(label='Paused'){
+  phase=label;clockWindow.cancelAnimationFrame(frame);$('count').hidden=true;$('play').textContent='Play';hold=0;draw();
+}
+function tick(now){
+  if(phase==='Countdown'){
+    const left=Math.ceil((start-now)/1000);
+    if(left>0){$('count').textContent=left;schedule();return}
+    $('count').hidden=true;phase='Reading';last=now;
+  }
+  if(phase!=='Reading')return;
+  const elapsed=Math.max(0,Math.min(100,now-Math.max(last,hold)));
+  position=Math.min(words,position+pace()*elapsed/60000);last=now;
+  if(position>=words){pause('Done');return}
+  draw();schedule();
+}
+function toggle(){
+  if(!words)return;
+  if(phase==='Reading'||phase==='Countdown'){pause();return}
+  if(position>=words)position=0;
+  last=performance.now();start=last+(position===0&&$('delay').checked?3000:0);
+  phase=start>last?'Countdown':'Reading';$('count').hidden=phase!=='Countdown';
+  $('play').textContent='Pause';tick(last);
+}
+function seek(direction){
+  if(!words)return;
+  if(phase==='Countdown'||phase==='Done')pause();
+  position=stops[Math.max(0,Math.min(stops.length-2,lineIndex()+direction))].i;
+  hold=performance.now()+350;draw();
+}
+function keys(e){
+  if(e.altKey||e.ctrlKey||e.metaKey||e.target.closest('input,textarea,button'))return;
+  const action={Space:toggle,ArrowUp:()=>seek(-1),ArrowDown:()=>seek(1),KeyR:reset}[e.code];
+  if(action){e.preventDefault();if(!e.repeat||e.code.startsWith('Arrow'))action()}
+}
+function reset(){position=0;pause('Ready')}
+function labels(){
+ $('speedLabel').textContent=pace()+' WPM';
+ $('sizeLabel').textContent=$('size').value+' px';
+ $('widthLabel').textContent=$('width').value+' px';
+ $('summary').textContent=words+' words · '+clock(Math.ceil(words*60/pace()));
+ draw();
+}
+$('play').onclick=()=>{toggle();view.focus()};
+$('reset').onclick=()=>{reset();view.focus()};
+$('compact').onclick=()=>{
+ if(pip){pip.close();return}
+ const compact=document.body.classList.toggle('compact');
+ $('compact').textContent=compact?'Edit':'Focus';view.focus();measure();
+};
+$('pop').hidden=!window.documentPictureInPicture;
+$('pop').onclick=async()=>{
+ try{
+  pause();pip=await window.documentPictureInPicture.requestWindow({width:640,height:285});
+  pip.document.head.append(document.querySelector('style').cloneNode(true));
+  pip.document.body.className='compact';pip.document.body.append(stage);
+  $('compact').textContent='Dock';pip.addEventListener('keydown',keys);
+  pip.addEventListener('pagehide',()=>{
+    document.body.prepend(stage);pip=null;$('compact').textContent='Focus';pause();measure();
+  },{once:true});measure();view.focus();
+ }catch{ $('notice').textContent='Floating window unavailable. Use Focus and resize the browser.' }
+};
+$('speed').oninput=labels;
+$('size').oninput=$('width').oninput=()=>{
+ paper.style.fontSize=$('size').value+'px';view.style.maxWidth=$('width').value+'px';measure();labels();
+};
+source.oninput=()=>{dirty=true;build();labels()};
+$('openFile').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ if(dirty&&!confirm('Replace your current script? Save a copy first if needed.'))return;
+ try{const content=await file.text();source.value=content;dirty=false;build();labels()}
+ catch{$('notice').textContent='Unable to read the file. Try a UTF-8 text file.'}
+};
+$('save').onclick=()=>{
+ const a=document.createElement('a');a.download='Notchpick-script.txt';
+ a.href=URL.createObjectURL(new Blob([source.value],{type:'text/plain;charset=utf-8'}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+};
+let wheel=0,wheelAt=0;
+view.onwheel=e=>{
+  e.preventDefault();
+  const now=performance.now();
+  if(now-wheelAt>180||wheel*e.deltaY<0)wheel=0;
+  wheelAt=now;
+  wheel+=e.deltaY*(e.deltaMode===1?18:e.deltaMode===2?view.clientHeight:1);
+  if(Math.abs(wheel)>=32){seek(Math.sign(wheel));wheel=0}
+};
+window.addEventListener('keydown',keys);
+new ResizeObserver(measure).observe(view);
+build();labels();
+</script>
+</html>

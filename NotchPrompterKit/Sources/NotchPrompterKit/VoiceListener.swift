@@ -179,13 +179,15 @@ public final class VoiceListener {
         guard let unit = input.audioUnit else { return }
         var device = AudioDeviceID(kAudioObjectUnknown)
         if let uid = inputDeviceUID, !uid.isEmpty {
-            var cfUID = uid as CFString
+            let cfUID = uid as CFString
             var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
                                                      mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
             var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-                                       UInt32(MemoryLayout<CFString>.size), &cfUID, &size, &device)
+            _ = withUnsafePointer(to: cfUID) { pointer in
+                AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                           UInt32(MemoryLayout<CFString>.size), pointer, &size, &device)
+            }
         }
         if device == kAudioObjectUnknown {
             var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -396,16 +398,16 @@ public final class VoiceListener {
 /// What the listener tells the user. The Mac and the iPhone name their settings differently.
 private enum Messages {
     #if os(macOS)
-    static let speechDenied = String(localized: "Flicker Folio needs Speech Recognition to follow your voice. Turn it on for Flicker Folio in System Settings → Privacy & Security → Speech Recognition.")
-    static let microphoneDenied = String(localized: "Flicker Folio needs the microphone to follow your voice. Turn it on for Flicker Folio in System Settings → Privacy & Security → Microphone.")
+    static let speechDenied = String(localized: "Notchpick needs Speech Recognition to follow your voice. Turn it on for Notchpick in System Settings → Privacy & Security → Speech Recognition.")
+    static let microphoneDenied = String(localized: "Notchpick needs the microphone to follow your voice. Turn it on for Notchpick in System Settings → Privacy & Security → Microphone.")
     static func notOnDevice(_ name: String) -> String {
         String(localized: "\(name) can't be recognised on this Mac. Check the Dictation languages in System Settings → Keyboard, choose another installed voice language, or use Conversational or Timed mode.",
                comment: "The placeholder is a language name. “Settings → Privacy” is this app's Settings window.")
     }
     static let onDeviceBroken = String(localized: "On-device speech recognition isn't working. Turn on Dictation in System Settings → Keyboard, or switch to Conversational or Timed mode.")
     #else
-    static let speechDenied = String(localized: "Flicker Folio needs Speech Recognition to follow your voice. Turn it on in Settings → Apps → Flicker Folio.")
-    static let microphoneDenied = String(localized: "Flicker Folio needs the microphone to follow your voice. Turn it on in Settings → Apps → Flicker Folio.")
+    static let speechDenied = String(localized: "Notchpick needs Speech Recognition to follow your voice. Turn it on in Settings → Apps → Notchpick.")
+    static let microphoneDenied = String(localized: "Notchpick needs the microphone to follow your voice. Turn it on in Settings → Apps → Notchpick.")
     static func notOnDevice(_ name: String) -> String {
         String(localized: "\(name) can't be recognised on this iPhone. Allow Apple's servers in the app's settings, or use Scroll.",
                comment: "The placeholder is a language name. “the app's settings” is the gear in NotchPrompter.")

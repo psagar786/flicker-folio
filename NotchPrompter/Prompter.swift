@@ -343,6 +343,14 @@ final class Prompter: NSObject, NSPopoverDelegate {
         recordPopover.delegate = self
 
         voice.onWords = { [unowned self] task, heard in
+            guard listening else { return }
+            if CACurrentMediaTime() - lastManualScroll <= 0.35 {
+                let anchor = matcher.cursor
+                matcher.follow(heard, task: task)
+                matcher.cursor = anchor
+                matcher.resetHeard()
+                return
+            }
             if matcher.follow(heard, task: task) {
                 lastAdvance = CACurrentMediaTime()
                 lostHintShown = false
@@ -364,7 +372,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         voice.onNeedsDictation = {
             let alert = NSAlert()
             alert.messageText = String(localized: "Turn on Dictation to follow your voice on this Mac")
-            alert.informativeText = String(localized: "Flicker Folio recognises speech on your Mac, so your voice never leaves it. macOS only allows this when Dictation is on.\n\nTurn on Dictation in System Settings → Keyboard, then press the microphone again. Or use Timed or Conversational mode.")
+            alert.informativeText = String(localized: "Notchpick recognises speech on your Mac, so your voice never leaves it. macOS only allows this when Dictation is on.\n\nTurn on Dictation in System Settings → Keyboard, then press the microphone again. Or use Timed or Conversational mode.")
             alert.addButton(withTitle: String(localized: "Open Keyboard Settings"))
             alert.addButton(withTitle: String(localized: "Cancel"))
             NSApp.activate()
@@ -378,6 +386,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
             if discardTake { url.map { try? FileManager.default.removeItem(at: $0) }; return }
             if takeMode.usesCamera {
                 lastTake.screen = url
+                if let url { TakeHistory.shared.add(url, script: takeScript) }
                 if let problem { showHUD(problem, for: 5) }
             } else {
                 takeFinished(url, problem)
@@ -419,7 +428,8 @@ final class Prompter: NSObject, NSPopoverDelegate {
         if let problem { showHUD(problem, for: 5); return }
         guard let url else { return }
         if takeMode.usesCamera { lastTake.camera = url } else { lastTake.screen = url }
-        if settings.saveTranscripts { TakeTranscriber.transcribe(url, locale: voiceLocale, hints: voice.hints) }
+        TakeHistory.shared.add(url, script: takeScript)
+        if settings.saveTranscripts { caption(url) }
         // The first time, show where takes go. After that, a short note is enough.
         let key = "hasRevealedRecording"
         if !UserDefaults.standard.bool(forKey: key) {
@@ -428,6 +438,24 @@ final class Prompter: NSObject, NSPopoverDelegate {
         }
         showHUD(String(localized: "Saved in Movies › Flicker Folio. ⌘⌫ moves it to the Trash.",
                        comment: "Use the Finder name of the Movies folder in this language"), for: 4)
+    }
+
+    private func caption(_ movie: URL) {
+        lastTake.retry = nil
+        lastTake.captionStatus = "Creating subtitles…"
+        TakeTranscriber.transcribe(movie, locale: voiceLocale, hints: voice.hints) { [weak self] outcome in
+            guard let self, lastTake.movies.contains(movie) else { return }
+            switch outcome {
+            case .saved(let url):
+                lastTake.captionURL = url
+                lastTake.captionStatus = "Subtitles saved"
+            case .failed(let reason):
+                lastTake.captionStatus = reason
+                lastTake.retry = { [weak self] in self?.caption(movie) }
+            case .cancelled:
+                lastTake.captionStatus = "Subtitles cancelled"
+            }
+        }
     }
 
     /// Open the last take's movie (the camera one, when there are two) in the movie player.
@@ -441,10 +469,12 @@ final class Prompter: NSObject, NSPopoverDelegate {
         guard !isRecording, !pendingRecording else { return }
         let movies = lastTake.movies
         guard !movies.isEmpty else { return }
+        movies.forEach(TakeTranscriber.cancel)
         let files = movies + movies.map(TakeTranscriber.transcript(for:))
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         do {
             for url in files { try FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+            TakeHistory.shared.remove(movies)
             lastTake.clear()
             showHUD(String(localized: "Moved the take to the Trash"), for: 3)
         } catch {
@@ -482,6 +512,14 @@ final class Prompter: NSObject, NSPopoverDelegate {
             }
             updatePromptSpacing(for: mode)
         }.store(in: &subscriptions)
+        settings.$cameraFocus.combineLatest(settings.$dimming).dropFirst().sink { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                placeWindow()
+                layoutViews()
+                updateFade()
+            }
+        }.store(in: &subscriptions)
         settings.$width.combineLatest(settings.$height).sink { [weak self] w, h in
             self?.placeWindow(width: w, height: h)
         }.store(in: &subscriptions)
@@ -494,8 +532,14 @@ final class Prompter: NSObject, NSPopoverDelegate {
         // During a take the voice hears the take's microphone, which is chosen when the take starts.
         settings.$microphoneID.dropFirst().removeDuplicates().sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
-                guard let self, !isRecording, !pendingRecording else { return }
-                restartVoiceIfListening()
+                guard let self else { return }
+                if isRecording || pendingRecording {
+                    showHUD("Microphone change applies to the next take")
+                } else if playing && activeReadingMode == .conversational {
+                    voice.stop()
+                    microphoneReady = false
+                    startSelectedMode()
+                } else { restartVoiceIfListening() }
             }
         }.store(in: &subscriptions)
         settings.$voiceLanguage.dropFirst().removeDuplicates().sink { [weak self] _ in
@@ -568,7 +612,8 @@ final class Prompter: NSObject, NSPopoverDelegate {
 
     private func placeWindow(width: Double? = nil, height: Double? = nil) {
         let sf = screen.visibleFrame
-        let w = min(sf.width, max(260, sf.width * (width ?? settings.width) / 100))
+        let fraction = settings.cameraFocus ? min(25, settings.width) : (width ?? settings.width)
+        let w = min(sf.width, max(260, sf.width * fraction / 100))
         let minimumHeight = notchHeight + footerHeight + CGFloat(settings.fontSize) * 1.5 + 44
         let h = max(CGFloat(height ?? settings.height), minimumHeight)
         let top = notchHeight > 0 ? screen.frame.maxY : sf.maxY
@@ -595,7 +640,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         let markerHeight = CGFloat(settings.fontSize) * 0.9
         readingMarker.frame = CGRect(x: 9, y: scroll.frame.maxY - readingAnchor - markerHeight - 2,
                                      width: 3, height: markerHeight)
-        readingMarker.isHidden = !settings.showReadingLine || isEmpty
+        readingMarker.isHidden = !(settings.cameraFocus || settings.showReadingLine) || isEmpty
         CATransaction.commit()
         let barSize = bar.fittingSize
         barBackground.frame = NSRect(x: (b.width - barSize.width) / 2, y: footerHeight + 3,
@@ -710,6 +755,9 @@ final class Prompter: NSObject, NSPopoverDelegate {
     private func updateFade() {
         let h = max(scroll.bounds.height, 1)
         let hidden = barVisible ? min(0.5, (barBackground.frame.maxY - scroll.frame.minY + 2) / h) : 0
+        let opacity = settings.cameraFocus ? 1 - settings.dimming : 1
+        fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor,
+                       NSColor.black.withAlphaComponent(opacity).cgColor, NSColor.clear.cgColor]
         fade.locations = [0, 0.045, 0.86 - hidden, 1 - hidden].map { NSNumber(value: Double($0)) }
     }
 
@@ -720,7 +768,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         UserDefaults.standard.set(true, forKey: key)
         let alert = NSAlert()
         alert.messageText = String(localized: "The prompter is hidden")
-        alert.informativeText = String(localized: "To bring it back, click the Flicker Folio icon in the menu bar, click the app in the Dock, or press \(Self.showShortcut).",
+        alert.informativeText = String(localized: "To bring it back, click the Notchpick icon in the menu bar, click the app in the Dock, or press \(Self.showShortcut).",
                                        comment: "The placeholder is a keyboard shortcut, e.g. ⌃⌥P")
         NSApp.activate()
         alert.runModal()
@@ -787,6 +835,10 @@ final class Prompter: NSObject, NSPopoverDelegate {
     private func updatePromptSpacing(for mode: ReadingMode, force: Bool = false) {
         let compact = mode == .followWords
         guard force || compact != skippingBlankLines else { return }
+        let progress = force ? nil : pacing?.progress(at: offset)
+        if let progress, activeReadingMode != .followWords && activeReadingMode != .sentence {
+            matcher.cursor = min(matcher.words.count, Int(progress))
+        }
         skippingBlankLines = compact
         markup = NoteMarkup(shownSource, skipBlankLines: compact)
         shownText = markup.text
@@ -798,7 +850,12 @@ final class Prompter: NSObject, NSPopoverDelegate {
         voice.hints = Array((names + candidates.filter { $0.count >= 6 })
             .lazy.filter { seen.insert($0.lowercased()).inserted }.prefix(100))
         renderText()
-        if !force, !isEmpty { scrollTo(lineOffset(forWord: matcher.cursor)) }
+        if !force, !isEmpty {
+            pendingTimedProgress = nil
+            if let progress, activeReadingMode == .timed || activeReadingMode == .conversational {
+                scrollTo(scrollPacing().offset(at: progress))
+            } else { scrollTo(lineOffset(forWord: matcher.cursor)) }
+        }
     }
 
     private var isEmpty: Bool { matcher.words.isEmpty }
@@ -959,8 +1016,8 @@ final class Prompter: NSObject, NSPopoverDelegate {
         guard queuedViewport == nil, fontWork == nil else { return }
         updateMicLevel(dt: dt)
 
+        guard now - lastManualScroll > 0.35 else { return }
         if listening {
-            guard now - lastManualScroll > 0.35 else { return }
             if shownLevel < 0.3 { quietSince = now }
             let atEnd = !isEmpty && matcher.cursor >= matcher.words.count
             // Talking for a while without the text moving: explain how to get back on track.
@@ -1076,10 +1133,10 @@ final class Prompter: NSObject, NSPopoverDelegate {
 
     /// Scroll offset that puts the line with a word just below the top fade.
     private func lineOffset(forWord index: Int) -> CGFloat {
-        guard let lm = text.layoutManager, let tc = text.textContainer, !isEmpty else { return 0 }
+        guard let lm = text.layoutManager, text.textContainer != nil, !isEmpty else { return 0 }
         let range = matcher.words[min(index, matcher.words.count - 1)].range
         let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        lm.ensureLayout(for: tc)
+        lm.ensureLayout(forCharacterRange: range)
         return offsetForLine(lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil).minY)
     }
 
@@ -1087,7 +1144,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         max(0, y + text.textContainerOrigin.y - readingAnchor)
     }
 
-    private var readingAnchor: CGFloat { settings.showReadingLine ? 12 : 6 }
+    private var readingAnchor: CGFloat { (settings.cameraFocus || settings.showReadingLine) ? 12 : 6 }
 
     func manualScrollDidMove() {
         lastManualScroll = CACurrentMediaTime()
@@ -1186,14 +1243,25 @@ final class Prompter: NSObject, NSPopoverDelegate {
 
     func pauseOrResume() { togglePlay() }
 
-    func readScript(_ script: Script) {
+    private var bookmarks: [UUID: Double] = [:]
+
+    func readScript(_ script: Script, resume: Bool = false) {
         guard !pendingRecording else { return }
+        if let current = shownScriptID, !isEmpty {
+            bookmarks[current] = readingFinished ? 0 : (activeReadingMode == .followWords
+                ? Double(matcher.cursor) : scrollPacing().progress(at: offset))
+        }
         library.activeID = script.id
         show(script)
         pauseReading()
         restart()
         showPanel()
         panel.makeKey()
+        if resume, let word = bookmarks[script.id], word > 0, word < Double(matcher.words.count) {
+            if queuedViewport != nil { finishDocumentResize() }
+            matcher.cursor = Int(word)
+            scrollTo(scrollPacing().offset(at: word))
+        }
         togglePlay()
     }
 
@@ -1250,6 +1318,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         conversationalPacing = ConversationalPacing()
         if activeReadingMode == .conversational {
             showHUD("Speak to scroll · \(Int(settings.speed)) WPM")
+            voice.inputDeviceUID = settings.microphoneID
             voice.startMeter { [weak self] ready in
                 guard let self, playing, activeReadingMode == .conversational else { return }
                 microphoneReady = ready
@@ -1302,13 +1371,17 @@ final class Prompter: NSObject, NSPopoverDelegate {
         let mode = settings.recordingMode
         // Pending from the first press: a second press while macOS asks for access cancels,
         // instead of starting a second take.
+        takeGeneration &+= 1
+        let session = takeGeneration
+        let inputID = settings.microphoneID
+        takeScript = library.active?.id
         pendingRecording = true
         discardTake = false
         updateBar()
         // The screen light it may show stays on for the take, or goes when the take can't start.
         recordPopover.close()
         Recorder.requestAccess(camera: mode.usesCamera) { [weak self] problem in
-            guard let self, pendingRecording else { return }
+            guard let self, session == takeGeneration, pendingRecording else { return }
             if let problem {
                 pendingRecording = false
                 screenLight.hide()
@@ -1318,7 +1391,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
                 pendingRecording = false
                 screenLight.hide()
                 return showPermissionAlert(String(localized: "Allow screen recording"),
-                    String(localized: "Turn on Flicker Folio in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Flicker Folio. Or choose to record only the camera in Settings → Recording."),
+                    String(localized: "Turn on Notchpick in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Notchpick. Or choose to record only the camera in Settings → Recording."),
                     ScreenRecorder.settingsURL)
             }
             cancelCountdown()
@@ -1332,10 +1405,10 @@ final class Prompter: NSObject, NSPopoverDelegate {
             screenRecorder.onAudio = mode.usesCamera ? nil : onAudio
             // Wake the camera first, so filming starts exactly when the countdown ends.
             showHUD(mode.usesCamera ? String(localized: "Starting camera…") : String(localized: "Starting screen recording…"))
-            prepareAll(mode) { [weak self] problem in
+            prepareAll(mode, session: session, inputID: inputID) { [weak self] problem in
                 guard let self else { return }
                 // Stopped while the camera was waking up: turn it off again.
-                guard pendingRecording else { recorder.stop(); screenRecorder.stop(); hideTakeWindows(); return }
+                guard session == takeGeneration, pendingRecording else { return }
                 if let problem {
                     pendingRecording = false
                     recorder.stop(); screenRecorder.stop(); hideTakeWindows()
@@ -1343,7 +1416,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
                 }
                 voice.useExternalAudio = true
                 let startFiles = { [weak self] in
-                    guard let self, pendingRecording, !isRecording else { return }
+                    guard let self, session == takeGeneration, pendingRecording, !isRecording else { return }
                     lastTake.clear()
                     let name = Recorder.takeName()
                     if mode.usesScreen {
@@ -1361,7 +1434,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
                     }
                 }
                 let go = { [weak self] in
-                    guard let self, pendingRecording else { return }
+                    guard let self, session == takeGeneration, pendingRecording else { return }
                     startFiles()
                     pendingRecording = false
                     startSelectedMode()
@@ -1376,6 +1449,8 @@ final class Prompter: NSObject, NSPopoverDelegate {
         }
     }
 
+    private var takeScript: UUID?
+    private var takeGeneration: UInt64 = 0
     private var pendingRecording = false
     /// The take was stopped during the countdown: its movies were only just started, so delete them.
     private var discardTake = false
@@ -1383,19 +1458,19 @@ final class Prompter: NSObject, NSPopoverDelegate {
     private var takeMode = RecordingMode.camera
 
     /// Wake the camera and the screen capture that `mode` needs. `ready` gets the first problem, if any.
-    private func prepareAll(_ mode: RecordingMode, ready: @escaping (String?) -> Void) {
+    private func prepareAll(_ mode: RecordingMode, session: UInt64, inputID: String, ready: @escaping (String?) -> Void) {
         let screenPart = { [weak self] in
             guard let self else { return }
             guard mode.usesScreen else { return ready(nil) }
             // Leave the prompter (when hidden from recordings) and the camera preview out of the screen movie.
             var hidden = [cameraPreview.windowNumber]
             if settings.hideFromScreenSharing { hidden.append(panel.windowNumber) }
-            let mic = mode.usesCamera ? nil : Recorder.microphone(settings.microphoneID)?.uniqueID
+            let mic = mode.usesCamera ? nil : Recorder.microphone(inputID)?.uniqueID
             screenRecorder.prepare(screen: panel.screen, hiddenWindows: hidden, microphone: mic, ready: ready)
         }
         guard mode.usesCamera else { return screenPart() }
-        recorder.prepare(cameraID: settings.cameraID, microphoneID: settings.microphoneID) { [weak self] problem in
-            guard let self else { return }
+        recorder.prepare(cameraID: settings.cameraID, microphoneID: inputID) { [weak self] problem in
+            guard let self, session == takeGeneration, pendingRecording else { return }
             guard problem == nil else { return ready(problem) }
             // Show the camera during the countdown, so you can check how you look before it films.
             if settings.showCameraPreview, let screen = panel.screen {
@@ -1418,7 +1493,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
     func stopRecording(completion: (() -> Void)? = nil) {
         if let completion { finishCallbacks.append(completion) }
         guard !finishingTake else { return }
-        if pendingRecording { discardTake = true }
+        if pendingRecording { discardTake = true; takeGeneration &+= 1 }
         pendingRecording = false
         finishingTake = true
         cancelCountdown()
@@ -1471,7 +1546,7 @@ final class Prompter: NSObject, NSPopoverDelegate {
         else if countingDown { reading = "Get ready" }
         else if readingFinished { reading = "Script complete" }
         else if readingStarted { reading = "Paused" }
-        else { reading = "Ready" }
+        else { reading = library.active.map { "Ready · " + String($0.displayTitle.prefix(24)) } ?? "Ready" }
 
         let recording: String
         if finishingTake { recording = "Saving…" }
@@ -1630,7 +1705,16 @@ final class LastTake: ObservableObject {
     }
     var name: String? { movies.first?.deletingPathExtension().lastPathComponent }
 
-    func clear() { camera = nil; screen = nil }
+    @Published var captionStatus = ""
+    @Published var captionURL: URL?
+    @Published var retry: (() -> Void)?
+    func clear() {
+        camera = nil
+        screen = nil
+        captionStatus = ""
+        captionURL = nil
+        retry = nil
+    }
 }
 
 #if DEBUG

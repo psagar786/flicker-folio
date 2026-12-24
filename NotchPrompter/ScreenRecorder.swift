@@ -12,6 +12,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     var onAudio: ((CMSampleBuffer) -> Void)?
     private let audioQueue = DispatchQueue(label: "com.magnusramm.NotchPrompter.screen.audio")
 
+    private var generation = 0
     private var stream: SCStream?
     private let outputQueue = DispatchQueue(label: "app.notchpick.local.screen-output")
     private var recording: SCRecordingOutput?
@@ -31,10 +32,13 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     func prepare(screen: NSScreen?, hiddenWindows: [Int], microphone: String?, ready: @escaping (String?) -> Void) {
         let displayID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         let scale = screen?.backingScaleFactor ?? 2
-        Task {
+        generation &+= 1
+        let session = generation
+        Task { @MainActor in
             do {
                 try Recorder.prepareOutputDirectory()
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard session == generation else { return }
                 guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first
                 else { throw ScreenError.noDisplay }
                 let hidden = content.windows.filter { hiddenWindows.contains(Int($0.windowID)) }
@@ -50,12 +54,17 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
                 let stream = SCStream(filter: filter, configuration: config, delegate: self)
                 if microphone != nil { try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue) }
                 try await stream.startCapture()
-                await MainActor.run { self.stream = stream; ready(nil) }
+                guard session == generation else {
+                    try? await stream.stopCapture()
+                    return
+                }
+                self.stream = stream
+                ready(nil)
             } catch {
                 log.error("screen recorder: \(error.localizedDescription)")
                 let problem = String(localized: "Couldn't record the screen: \(error.localizedDescription)",
                                      comment: "The placeholder is the system's error message")
-                await MainActor.run { ready(problem) }
+                if session == generation { ready(problem) }
             }
         }
     }
@@ -77,7 +86,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         outputQueue.async {
             do { try stream.addRecordingOutput(recording) }
             catch {
-                self.finish(problem: String(localized: "Couldn't record the screen: \(error.localizedDescription)",
+                self.finish(output: recording, problem: String(localized: "Couldn't record the screen: \(error.localizedDescription)",
                                             comment: "The placeholder is the system's error message"))
             }
         }
@@ -85,6 +94,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
 
     /// Stop saving and stop capturing. `completion` runs when the movie is finished.
     func stop(completion: (() -> Void)? = nil) {
+        generation &+= 1
         guard let stream else { completion?(); return }
         self.stream = nil
         if let recording, isRecording {
@@ -93,7 +103,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
             outputQueue.async {
                 do { try stream.removeRecordingOutput(recording) }   // finishes the file, then calls the delegate
                 catch {
-                    self.finish(problem: String(localized: "The screen recording couldn't be saved: \(error.localizedDescription)",
+                    self.finish(output: recording, problem: String(localized: "The screen recording couldn't be saved: \(error.localizedDescription)",
                                               comment: "The placeholder is the system's error message"))
                 }
             }
@@ -116,25 +126,26 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     }
 
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        finish(problem: nil)
+        finish(output: recordingOutput, problem: nil)
     }
 
     func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
-        finish(problem: String(localized: "The screen recording couldn't be saved: \(error.localizedDescription)",
+        finish(output: recordingOutput, problem: String(localized: "The screen recording couldn't be saved: \(error.localizedDescription)",
                                comment: "The placeholder is the system's error message"))
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         log.error("screen stream stopped: \(error.localizedDescription)")
-        if isRecording {
-            finish(problem: String(localized: "Screen recording stopped: \(error.localizedDescription)",
+        DispatchQueue.main.async {
+            guard self.stream === stream, let output = self.recording else { return }
+            self.finish(output: output, problem: String(localized: "Screen recording stopped: \(error.localizedDescription)",
                                    comment: "The placeholder is the system's error message"))
         }
     }
 
-    private func finish(problem: String?) {
+    private func finish(output: SCRecordingOutput, problem: String?) {
         DispatchQueue.main.async {
-            guard self.isRecording else { return }
+            guard self.isRecording, self.recording === output else { return }
             self.isRecording = false
             self.isWriting = false
             self.recording = nil

@@ -18,8 +18,8 @@ assignees: ""
 
 ## Setup
 
-- Flicker Folio version
-- macOS version and Mac model
+- Notchpick version
+- Operating system, device, and browser version if applicable
 - Pacing mode, WPM, and mouse, trackpad, or keyboard
 - Voice language and microphone type if relevant
 

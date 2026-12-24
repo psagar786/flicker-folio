@@ -87,6 +87,10 @@ struct TimedPacing {
 /// Local volume gate with noise-floor adaptation, hysteresis and a short pause hold.
 struct ConversationalPacing {
     private var floor = 0.0
+    // Collect a short baseline only for low, steady input. A strong onset opens immediately.
+    private var baselineTime = 0.0
+    private var low = 1.0
+    private var high = 0.0
     private var openingTime = 0.0
     private var hold = 0.0
     private(set) var activity = 0.0
@@ -94,13 +98,23 @@ struct ConversationalPacing {
 
     mutating func advance(level: Double, sensitivity: Double, dt: Double) -> Double {
         let base = 0.46 - sensitivity * 0.0042
+        if baselineTime < 0.20 {
+            baselineTime += dt
+            low = min(low, level)
+            high = max(high, level)
+            if high <= 0.32 && high - low < 0.035 {
+                floor = low
+                return 0
+            }
+            baselineTime = 1
+        }
         // Learn steady low-level noise while closed. Strong peaks never train the floor.
         if !isSpeaking && level < max(0.23, floor + 0.065) {
             let rate = level < floor ? 3.0 : 1.5
             floor += (level - floor) * (1 - exp(-rate * dt))
         }
         let open = max(base, min(0.75, floor + 0.11))
-        let close = max(base * 0.70, floor + 0.065)
+        let close = max(base * 0.93, floor + 0.065)
         if isSpeaking {
             hold = level >= close ? 0.24 : max(0, hold - dt)
             isSpeaking = hold > 0

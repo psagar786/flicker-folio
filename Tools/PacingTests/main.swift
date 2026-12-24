@@ -77,3 +77,31 @@ for _ in 0..<180 {
 expect(speechOffset, 220)
 expect(SpeechFollowMotion.offset(from: 0, to: 220, dt: frame, reduceMotion: true), 220)
 print("Timed, conversational, and speech motion checks passed")
+
+for hz in [60, 120] {
+    let dt = 1 / Double(hz)
+    var gate = ConversationalPacing()
+    for _ in 0..<hz { _ = gate.advance(level: 0.6, sensitivity: 50, dt: dt) }
+    precondition(gate.isSpeaking)
+    for i in 0..<(4 * hz) {
+        let activity = gate.advance(level: 0.20, sensitivity: 50, dt: dt)
+        if i >= hz * 3 / 5 { expect(activity, 0) }
+    }
+    gate = ConversationalPacing()
+    for _ in 0..<(10 * hz) { expect(gate.advance(level: 0.26, sensitivity: 50, dt: dt), 0) }
+    for _ in 0..<hz { _ = gate.advance(level: 0.60, sensitivity: 50, dt: dt) }
+    precondition(gate.isSpeaking)
+}
+print("Room noise, release and restart passed at 60 and 120 Hz")
+for hz in [60, 120] {
+    for wpm in [60.0, 140.0, 300.0] {
+        var driver = TimedPacing()
+        driver.reset(wpm: wpm)
+        var position = 0.0
+        for _ in 0..<(60 * hz) {
+            position += driver.advance(wpm: wpm, dt: 1 / Double(hz))
+        }
+        precondition(abs(position - wpm) < 0.000001)
+    }
+}
+print("Six virtual one-minute reads passed")

@@ -59,12 +59,12 @@ final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureA
         askCamera { camera in
             guard camera else {
                 return DispatchQueue.main.async {
-                    done((String(localized: "Flicker Folio needs the camera to record you. Turn it on for Flicker Folio in System Settings → Privacy & Security → Camera."), cameraSettings))
+                    done((String(localized: "Notchpick needs the camera to record you. Turn it on for Notchpick in System Settings → Privacy & Security → Camera."), cameraSettings))
                 }
             }
             AVCaptureDevice.requestAccess(for: .audio) { mic in
                 DispatchQueue.main.async {
-                    done(mic ? nil : (String(localized: "Flicker Folio needs the microphone to record your voice. Turn it on for Flicker Folio in System Settings → Privacy & Security → Microphone."), VoiceListener.microphoneSettings))
+                    done(mic ? nil : (String(localized: "Notchpick needs the microphone to record your voice. Turn it on for Notchpick in System Settings → Privacy & Security → Microphone."), VoiceListener.microphoneSettings))
                 }
             }
         }
@@ -75,8 +75,11 @@ final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureA
 
     /// Turn on the camera and microphone without saving anything yet, so a take can start
     /// instantly (the camera needs a second or so to wake up). `ready` gets nil or a problem.
+    private var prepareGeneration = 0
     func prepare(cameraID: String, microphoneID: String, ready: @escaping (String?) -> Void) {
         guard !isRecording else { return ready(nil) }
+        prepareGeneration &+= 1
+        let generation = prepareGeneration
         let camera = Self.cameras.first { $0.uniqueID == cameraID } ?? AVCaptureDevice.default(for: .video)
         guard let camera else { return ready(String(localized: "No camera found.")) }
         guard let mic = Self.microphone(microphoneID) else { return ready(String(localized: "No microphone found.")) }
@@ -103,7 +106,11 @@ final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureA
                     if session.canAddOutput(audioOutput) { session.addOutput(audioOutput) }
                 }
                 session.startRunning()
-                DispatchQueue.main.async { self.prepared = true; ready(nil) }
+                DispatchQueue.main.async {
+                    guard generation == self.prepareGeneration else { return }
+                    self.prepared = true
+                    ready(nil)
+                }
             } catch {
                 session.stopRunning()
                 log.error("recorder: \(error.localizedDescription)")
@@ -139,7 +146,10 @@ final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureA
     func stop(completion: (() -> Void)? = nil) {
         guard isRecording else {
             // Prepared but never started (cancelled during the countdown): just turn the camera off.
-            if prepared { prepared = false; queue.async { self.session.stopRunning() } }
+            prepareGeneration &+= 1
+            prepared = false
+            // Queue behind any in-flight startRunning, ahead of the next prepare.
+            queue.async { if self.session.isRunning { self.session.stopRunning() } }
             completion?()
             return
         }
@@ -170,16 +180,16 @@ final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, AVCaptureA
         onAudio?(sampleBuffer)
     }
 
-    /// "Flicker Folio 2026-09-23 at 11.28.26", shared by the camera and screen movies of one take.
+    /// "Notchpick 2026-09-23 at 11.28.26", shared by the camera and screen movies of one take.
     static func takeName() -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         let date = f.string(from: Date())
-        f.dateFormat = "HH.mm.ss"
+        f.dateFormat = "HH.mm.ss.SSS"
         let time = f.string(from: Date())
-        return String(localized: "Flicker Folio \(date) at \(time)",
-                      comment: "File name of a recording, like macOS screenshots: “Flicker Folio 2026-09-23 at 11.28.26”. No / or :")
+        return String(localized: "Notchpick \(date) at \(time)",
+                      comment: "File name of a recording, like macOS screenshots: “Notchpick 2026-09-23 at 11.28.26”. No / or :")
     }
 
     private enum RecorderError: LocalizedError {

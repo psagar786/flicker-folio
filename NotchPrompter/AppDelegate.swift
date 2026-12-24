@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import NotchPrompterKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate {
     private let settings = AppSettings.shared
     private let library = ScriptLibrary.shared
     private var prompter: Prompter!
@@ -145,7 +145,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         editorWindow?.makeKeyAndOrderFront(nil)
     }
 
+    private weak var settingsOrigin: NSWindow?
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window === settingsWindow || window === advancedSettingsWindow else { return }
+        let origin = settingsOrigin
+        DispatchQueue.main.async {
+            if let origin, origin.isVisible { origin.makeKeyAndOrderFront(nil) }
+        }
+    }
+
     @objc func showSettings() {
+        if NSApp.keyWindow === editorWindow || NSApp.keyWindow === prompter.panel {
+            settingsOrigin = NSApp.keyWindow
+        } else if NSApp.keyWindow !== settingsWindow && NSApp.keyWindow !== advancedSettingsWindow {
+            settingsOrigin = nil
+        }
         if settingsWindow == nil {
             let view = QuickSettingsView(settings: settings) { [weak self] in
                 self?.settingsWindow?.orderOut(nil)
@@ -153,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             settingsWindow = makeWindow("Prompter Settings", view, style: [.titled, .closable])
         }
+        settingsWindow?.delegate = self
         presentCentered(settingsWindow)
     }
 
@@ -164,16 +181,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             (window.contentViewController as? NSHostingController<SettingsView>)?.sizingOptions = .preferredContentSize
             advancedSettingsWindow = window
         }
+        advancedSettingsWindow?.delegate = self
         presentCentered(advancedSettingsWindow)
     }
 
     @objc private func showScriptSwitcher() {
-        let view = ScriptSwitcherView(library: library) { [weak self] script in
+        let view = ScriptSwitcherView(library: library, speed: settings.speed) { [weak self] script, resume in
             self?.scriptSwitcher?.orderOut(nil)
-            self?.prompter.readScript(script)
+            self?.prompter.readScript(script, resume: resume)
         }
         scriptSwitcher = makeWindow("Switch Script", view, style: [.titled, .closable])
         presentCentered(scriptSwitcher)
+    }
+
+    @objc private func nextScript() { stepQueue(1) }
+    @objc private func previousScript() { stepQueue(-1) }
+
+    private func stepQueue(_ step: Int) {
+        let scripts = PracticeQueue.shared.ids.compactMap(library.script).filter { $0.wordCount > 0 }
+        guard !scripts.isEmpty else { showScriptSwitcher(); return }
+        let index = scripts.firstIndex { $0.id == library.activeID } ?? (step > 0 ? -1 : 0)
+        prompter.readScript(scripts[(index + step + scripts.count) % scripts.count])
     }
 
     private func presentCentered(_ window: NSWindow?) {
@@ -196,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 welcomeWindow?.close()
                 openStarterScript()
             }
-            let window = makeWindow(String(localized: "Welcome to Flicker Folio"), view, style: [.titled, .closable, .fullSizeContentView])
+            let window = makeWindow(String(localized: "Welcome to Notchpick"), view, style: [.titled, .closable, .fullSizeContentView])
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.center()
@@ -232,9 +260,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func openStarterScript() {
         showEditor()
-        if let starter = library.scripts.first(where: { $0.title == ScriptLibrary.welcomeTitle }) {
-            NotificationCenter.default.post(name: .selectStarterScript, object: starter.id)
+        let stored = UserDefaults.standard.string(forKey: "starterID").flatMap(UUID.init(uuidString:))
+        let id: UUID
+        if let stored, library.script(stored) != nil {
+            id = stored
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Restore the starter script?"
+            alert.addButton(withTitle: "Restore")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            id = library.add(title: ScriptLibrary.welcomeTitle, text: ScriptLibrary.welcomeText).id
+            UserDefaults.standard.set(id.uuidString, forKey: "starterID")
         }
+        NotificationCenter.default.post(name: .selectStarterScript, object: id)
     }
 
     @objc private func openGitHub() {
@@ -279,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "text.aligncenter", accessibilityDescription: "Flicker Folio")
+        statusItem.button?.image = NSImage(systemSymbolName: "text.aligncenter", accessibilityDescription: "Notchpick")
         let menu = NSMenu()
         menu.addItem(item("Show Prompter", #selector(togglePrompter)))
         menu.addItem(.separator())
@@ -289,16 +328,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(item("Back to Top", #selector(restart)))
         menu.addItem(.separator())
         menu.addItem(item("Switch Script…", #selector(showScriptSwitcher)))
+        menu.addItem(item("Previous in Queue", #selector(previousScript)))
+        menu.addItem(item("Next in Queue", #selector(nextScript)))
         menu.addItem(item("Edit Scripts…", #selector(showEditor)))
         menu.addItem(item(verbatim: StandardMenuTitle.settings, #selector(showSettings)))
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: String(localized: "Quit Flicker Folio"), action: #selector(NSApplication.terminate(_:)),
+        menu.addItem(NSMenuItem(title: String(localized: "Quit Notchpick"), action: #selector(NSApplication.terminate(_:)),
                                 keyEquivalent: ""))
         statusMenu = menu
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusButtonClicked(_:))
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        statusItem.button?.toolTip = "Flicker Folio · Click to show or hide the prompter. Right-click for actions."
+        statusItem.button?.toolTip = "Notchpick · Click to show or hide the prompter. Right-click for actions."
     }
 
     @objc private func statusButtonClicked(_ sender: NSStatusBarButton) {
@@ -316,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         typealias Std = StandardMenuTitle
 
         let app = NSMenu()
-        app.addItem(NSMenuItem(title: String(localized: "About Flicker Folio"),
+        app.addItem(NSMenuItem(title: String(localized: "About Notchpick"),
                                action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
         app.addItem(.separator())
         app.addItem(item(verbatim: Std.settings, #selector(showSettings), ","))
@@ -327,7 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.servicesMenu = services.submenu
         app.addItem(services)
         app.addItem(.separator())
-        app.addItem(NSMenuItem(title: String(localized: "Hide Flicker Folio"), action: #selector(NSApplication.hide(_:)),
+        app.addItem(NSMenuItem(title: String(localized: "Hide Notchpick"), action: #selector(NSApplication.hide(_:)),
                                keyEquivalent: "h"))
         let others = NSMenuItem(title: String(localized: "Hide Others"),
                                 action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -336,9 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.addItem(NSMenuItem(title: Std.showAll, action: #selector(NSApplication.unhideAllApplications(_:)),
                                keyEquivalent: ""))
         app.addItem(.separator())
-        app.addItem(NSMenuItem(title: String(localized: "Quit Flicker Folio"), action: #selector(NSApplication.terminate(_:)),
+        app.addItem(NSMenuItem(title: String(localized: "Quit Notchpick"), action: #selector(NSApplication.terminate(_:)),
                                keyEquivalent: "q"))
-        add(app, "Flicker Folio", to: main)
+        add(app, "Notchpick", to: main)
 
         let file = NSMenu()
         file.addItem(item("New Script", #selector(newScript), "n"))
@@ -372,6 +413,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         prompterMenu.addItem(item("Play", #selector(togglePlay), "\r"))
         prompterMenu.addItem(item("Record Video…", #selector(toggleRecording), "r", [.command, .option]))
         prompterMenu.addItem(item("Back to Top", #selector(restart), "r", [.command, .shift]))
+        prompterMenu.addItem(item("Previous in Queue", #selector(previousScript), "["))
+        prompterMenu.addItem(item("Next in Queue", #selector(nextScript), "]"))
         prompterMenu.addItem(item("Play Last Take", #selector(playLastTake)))
         prompterMenu.addItem(item("Move Last Take to Trash", #selector(trashLastTake)))
         prompterMenu.addItem(.separator())
@@ -390,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let help = NSMenu()
         help.addItem(item("Open Starter Script", #selector(openStarterScript), "?"))
-        help.addItem(item("Flicker Folio on GitHub", #selector(openGitHub)))
+        help.addItem(item("Notchpick on GitHub", #selector(openGitHub)))
         help.addItem(item("Report an Issue…", #selector(reportIssue)))
         add(help, Std.help, to: main)
         NSApp.helpMenu = help

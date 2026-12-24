@@ -14,6 +14,7 @@ final class ScriptFolder: ObservableObject {
     /// The folder, while syncing.
     @Published private(set) var url: URL?
 
+    @Published private(set) var syncError: String?
     private let library: ScriptLibrary
     private var state = State()
     private var stream: FSEventStreamRef?
@@ -50,6 +51,7 @@ final class ScriptFolder: ObservableObject {
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, bookmarkDataIsStale: &stale),
               url.startAccessingSecurityScopedResource() else {
+            syncError = "Folder unavailable. Choose the folder again."
             log.error("script folder: can't open the saved folder")
             return
         }
@@ -155,10 +157,16 @@ final class ScriptFolder: ObservableObject {
     /// writes, which also cause file events, come back as no change.
     private func sync() {
         guard let folder = url else { return }
+        syncError = nil
+        if case .recoveryRequired = library.saveState {
+            syncError = "Recover the script library before syncing."
+            return
+        }
         let fm = FileManager.default
         var files: [String: File] = [:]
         // An unplugged disk or a missing folder must never read as "all files deleted".
         guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else {
+            syncError = "Cannot read the selected folder."
             log.error("script folder: can't read the folder")
             return
         }
@@ -174,7 +182,11 @@ final class ScriptFolder: ObservableObject {
             && Self.extensions.contains((name as NSString).pathExtension.lowercased()) {
             let fileURL = folder.appendingPathComponent(name)
             // Half written, or not UTF-8: not a deleted file. Try again at the next change.
-            guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { evicted.insert(name); continue }
+            guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else {
+                syncError = "Cannot read \(name). Check access and UTF-8 encoding."
+                evicted.insert(name)
+                continue
+            }
             let modified = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             files[name] = File(text: text, modified: modified)
         }
@@ -195,18 +207,24 @@ final class ScriptFolder: ObservableObject {
                 state.synced[renamed] = state.synced.removeValue(forKey: name)
                 if library.script(id) != nil { library.setTitle(Self.title(of: renamed), of: id) }
             } else {
+                if let script = library.script(id), script.text == state.synced[name] {
+                    library.delete(id)
+                }
                 state.files[id] = nil
                 state.synced[name] = nil
-                if library.script(id) != nil { library.delete(id) }
             }
         }
 
         // 2. Mapped files changed outside the app: the file's text wins.
         for (id, name) in state.files {
             guard let file = files[name], file.text != state.synced[name] else { continue }
-            state.synced[name] = file.text
-            if library.script(id) != nil {
+            if let local = library.script(id) {
+                if local.text != state.synced[name], local.text != file.text {
+                    library.add(title: local.displayTitle + " (local conflict)", text: local.text,
+                                notes: local.notes, folder: local.folder)
+                }
                 library.setText(file.text, of: id)
+                state.synced[name] = file.text
             } else {
                 // Deleted in the app, but edited in the folder since: keep it, as a new script.
                 state.files[id] = nil
@@ -220,12 +238,12 @@ final class ScriptFolder: ObservableObject {
             let mapped = Set(state.files.keys)
             if let script = library.scripts.first(where: { !mapped.contains($0.id) && Self.fileStem(for: $0) == Self.title(of: name) }) {
                 state.files[script.id] = name
-                if file.text != script.text && file.modified > script.modified {
+                if file.text != script.text {
+                    library.add(title: script.displayTitle + " (local conflict)", text: script.text,
+                                notes: script.notes, folder: script.folder)
                     library.setText(file.text, of: script.id)
-                    state.synced[name] = file.text
-                } else {
-                    state.synced[name] = nil   // written below
                 }
+                state.synced[name] = file.text
             } else {
                 let script = library.add(title: Self.title(of: name), text: file.text)
                 state.files[script.id] = name
@@ -234,8 +252,12 @@ final class ScriptFolder: ObservableObject {
         }
 
         // 4. The library to the folder: names follow titles, and changed texts are written.
+        guard !library.hasUnsavedChanges || library.saveNow() else {
+            syncError = "Save the local library before syncing changes."
+            return
+        }
         let alive = Set(library.scripts.map(\.id))
-        var taken = Set(state.files.filter { alive.contains($0.key) }.values.map { $0.lowercased() })
+        var taken = Set(state.files.values.map { $0.lowercased() }).union(evicted.map { $0.lowercased() })
         for script in library.scripts.reversed() {   // oldest first, so the older script keeps the plain name
             let stem = Self.fileStem(for: script)
             var name = state.files[script.id]
@@ -247,6 +269,7 @@ final class ScriptFolder: ObservableObject {
                     state.synced[target] = state.synced.removeValue(forKey: current)
                     name = target
                 } catch {
+                    syncError = "Cannot rename \(current). \(error.localizedDescription)"
                     log.error("script folder: can't rename \(current): \(error.localizedDescription)")
                 }
                 taken.insert((name ?? current).lowercased())
@@ -261,6 +284,7 @@ final class ScriptFolder: ObservableObject {
                     state.synced[name] = script.text
                 } catch {
                     // Not mapped without a file, or the next sync would read it as deleted.
+                    syncError = "Cannot write \(name). \(error.localizedDescription)"
                     log.error("script folder: can't write \(name): \(error.localizedDescription)")
                     if files[name] == nil { continue }
                 }
@@ -270,12 +294,18 @@ final class ScriptFolder: ObservableObject {
 
         // 5. Scripts deleted in the app: their files go to the Trash, so nothing is lost for good.
         for (id, name) in state.files where !alive.contains(id) {
-            try? fm.trashItem(at: folder.appendingPathComponent(name), resultingItemURL: nil)
+            guard !evicted.contains(name) else { continue }
+            do { try fm.trashItem(at: folder.appendingPathComponent(name), resultingItemURL: nil) }
+            catch {
+                syncError = "Cannot move \(name) to Trash. \(error.localizedDescription)"
+                continue
+            }
             state.files[id] = nil
             state.synced[name] = nil
         }
 
-        if let data = try? JSONEncoder().encode(state) { try? data.write(to: Self.stateURL, options: .atomic) }
+        do { try JSONEncoder().encode(state).write(to: Self.stateURL, options: .atomic) }
+        catch { syncError = "Cannot save sync state. \(error.localizedDescription)" }
     }
 
     // MARK: Names
@@ -333,10 +363,10 @@ final class ScriptFolder: ObservableObject {
     }
 
     private static let agentNotes = """
-    # Flicker Folio scripts
+    # Notchpick scripts
 
-    This folder is synced with Flicker Folio, a teleprompter for the Mac that sits under the camera notch.
-    Flicker Folio reads and writes the files here while it runs.
+    This folder is synced with Notchpick, a teleprompter for the Mac that sits under the camera notch.
+    Notchpick reads and writes the files here while it runs.
 
     - Each `.md` or `.txt` file is one script. The file name is the title. The file content is the text \
     that is read aloud. `AGENTS.md`, `CLAUDE.md` and `README.md` are not scripts.

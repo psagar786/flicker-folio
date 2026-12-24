@@ -71,7 +71,7 @@ struct OnboardingView: View {
             Image(nsImage: NSApplication.shared.applicationIconImage)
                 .resizable().frame(width: 80, height: 80)
                 .accessibilityHidden(true)
-            Text("Welcome to Flicker Folio").font(.largeTitle.weight(.bold))
+            Text("Welcome to Notchpick").font(.largeTitle.weight(.bold))
                 .multilineTextAlignment(.center)
             Text("Keep your script near the camera for product demos, pitches, video résumés and presentations.")
                 .multilineTextAlignment(.center)

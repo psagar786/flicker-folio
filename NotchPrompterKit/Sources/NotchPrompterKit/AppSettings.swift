@@ -14,6 +14,8 @@ public final class AppSettings: ObservableObject {
     public static let automaticLanguage = "auto"
 
     private let defaults = UserDefaults.standard
+    @Published public var cameraFocus = false
+    @Published public var dimming = 0.5
 
     /// Reading speed for timed and conversational playback.
     @Published public var speed: Double { didSet { defaults.set(speed, forKey: "wordsPerMinute") } }
@@ -85,7 +87,7 @@ public final class AppSettings: ObservableObject {
         pauseOnHover = flag("pauseOnScriptHover", false)
         countdown = flag("countdown", true)
         countdownSound = flag("countdownSound", true)
-        let savedLanguage = d.string(forKey: "preferredVoiceLanguage") ?? Self.automaticLanguage
+        let savedLanguage = d.string(forKey: "preferredVoiceLanguage") ?? Self.indianEnglish
         voiceLanguage = savedLanguage.replacingOccurrences(of: "_", with: "-").lowercased() == "en-in"
             ? Self.indianEnglish : savedLanguage
         hideFromScreenSharing = flag("hideFromScreenSharing", true)

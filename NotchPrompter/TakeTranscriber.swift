@@ -9,7 +9,18 @@ final class TakeTranscriber {
     private static var running: [TakeTranscriber] = []
 
     private var task: SFSpeechRecognitionTask?
-    private var onDone: (() -> Void)?
+    enum Outcome { case saved(URL), failed(String), cancelled }
+    private var onDone: ((Outcome) -> Void)?
+    private var source: URL?
+
+    static func cancel(_ movie: URL) {
+        for job in running where job.source == movie {
+            job.finished = true
+            job.task?.cancel()
+            job.onDone?(.cancelled)
+        }
+        running.removeAll { $0.source == movie }
+    }
     /// Recognition of a long file can come back in parts, each starting after a pause. A part
     /// that comes again (updated) replaces the one with the same start.
     private var parts: [[TimedWord]] = []
@@ -21,17 +32,20 @@ final class TakeTranscriber {
     }
 
     /// Start transcribing `movie` in `locale`. `hints` are words from the script, for names.
-    static func transcribe(_ movie: URL, locale: String, hints: [String], done: (() -> Void)? = nil) {
+    static func transcribe(_ movie: URL, locale: String, hints: [String], done: ((Outcome) -> Void)? = nil) {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            done?(.failed("Allow Speech Recognition in System Settings, then retry."))
             log.notice("transcript: speech recognition isn't allowed")
             return
         }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)),
-              recognizer.supportsOnDeviceRecognition else {
+              recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            done?(.failed("On-device speech unavailable for \(locale)."))
             log.notice("transcript: \(locale) can't be recognised on this Mac")
             return
         }
         let transcriber = TakeTranscriber()
+        transcriber.source = movie
         transcriber.onDone = done
         running.append(transcriber)
         transcriber.start(recognizer, movie: movie, hints: hints,
@@ -52,7 +66,7 @@ final class TakeTranscriber {
                 if let error {
                     log.notice("transcript: \((error as NSError).domain) \((error as NSError).code): \(error.localizedDescription)")
                 }
-                if error != nil || result?.isFinal == true { finish(movie, spaced: spaced) }
+                if error != nil || result?.isFinal == true { finish(movie, spaced: spaced, error: error) }
             }
         }
     }
@@ -67,23 +81,28 @@ final class TakeTranscriber {
         }
     }
 
-    private func finish(_ movie: URL, spaced: Bool) {
+    private func finish(_ movie: URL, spaced: Bool, error: Error?) {
+        var outcome: Outcome = .cancelled
         finished = true
         defer {
             Self.running.removeAll { $0 === self }
-            onDone?()
+            onDone?(outcome)
         }
+        if let error { outcome = .failed(error.localizedDescription); return }
         // Parts in order, without words that overlap the part before.
         var words: [TimedWord] = []
         for part in parts.sorted(by: { ($0.first?.start ?? 0) < ($1.first?.start ?? 0) }) {
             words += part.filter { $0.start >= (words.last?.end ?? 0) - 0.05 }
         }
         // Nothing heard, or the take was moved to the Trash while this ran.
-        guard !words.isEmpty, FileManager.default.fileExists(atPath: movie.path) else { return }
+        guard FileManager.default.fileExists(atPath: movie.path) else { return }
+        guard !words.isEmpty else { outcome = .failed("No speech detected in this take."); return }
         let srt = Subtitles.srt(Subtitles.cues(words, spaced: spaced))
         do {
             try srt.write(to: Self.transcript(for: movie), atomically: true, encoding: .utf8)
+            outcome = .saved(Self.transcript(for: movie))
         } catch {
+            outcome = .failed(error.localizedDescription)
             log.error("transcript: can't save: \(error.localizedDescription)")
         }
     }
@@ -107,7 +126,7 @@ extension TakeTranscriber {
         print("transcribe self-test: speech access \(allowed ? "allowed" : "not allowed")")
         guard allowed else { exit(2) }
         let locale = ProcessInfo.processInfo.environment["NOTCHPROMPTER_LOCALE"] ?? "en-US"
-        transcribe(movie, locale: locale, hints: []) {
+        transcribe(movie, locale: locale, hints: []) { _ in
             let srt = try? String(contentsOf: transcript(for: movie), encoding: .utf8)
             print(srt ?? "transcribe self-test: no transcript")
             exit(srt == nil ? 1 : 0)

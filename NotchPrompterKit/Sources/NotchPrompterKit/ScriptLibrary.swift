@@ -23,6 +23,13 @@ public struct Script: Identifiable, Codable, Equatable {
     }
 
     /// Counts words the way the language does, so Japanese and Chinese, with no spaces, count right too.
+    public var spokenPreview: String {
+        let source = NoteMarkup(text).text as NSString
+        var matcher = VoiceMatcher()
+        matcher.setText(source as String)
+        return matcher.words.prefix(12).map { source.substring(with: $0.range) }.joined(separator: " ")
+    }
+
     public var wordCount: Int {
         var matcher = VoiceMatcher()
         matcher.setText(NoteMarkup(text).text)
